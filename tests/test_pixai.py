@@ -59,6 +59,117 @@ class PixAITest(unittest.TestCase):
                 self.assertIn("https://api.pixai.art/v2/", out.getvalue())
         self.http.assert_not_called()
 
+    def test_editing_requests(self):
+        cases = (
+            ("outfit-swap", "preset", {"outfit": {"option": "kimono"}}),
+            ("appearance", "hair-color", {"color": {"color": "#112233"}}),
+            ("expression", "default", {"expression": {"option": "smile"}}),
+            ("pose-tweaks", "describe", {"pose": {"text": "turn left"}}),
+            ("restyle", "default", {"style": {"option": "chibi"}}),
+        )
+        model = "2084181602237314823"
+        with tempfile.TemporaryDirectory() as folder:
+            for tool, mode, values in cases:
+                with self.subTest(tool=tool):
+                    self.http.reset_mock()
+                    self.http.side_effect = [
+                        response({"id": "987"}),
+                        response(
+                            {
+                                "status": "completed",
+                                "outputs": {
+                                    "mediaUrls": ["https://storage.example/image.png"],
+                                },
+                            }
+                        ),
+                        response(b"image", "image/png"),
+                    ]
+                    args = [
+                        "toolbox",
+                        tool,
+                        "--mode",
+                        mode,
+                        "--subject",
+                        "123",
+                        "--model",
+                        model,
+                        "--values",
+                        json.dumps(values),
+                        "--output",
+                        str(Path(folder) / tool),
+                    ]
+                    self.assertEqual(pixai.main(args), 0)
+                    self.http.assert_not_called()
+                    self.assertEqual(pixai.main(args + ["--run"]), 0)
+                    call = self.http.call_args_list[0]
+                    self.assertEqual(call.args, ("POST", pixai.BASE + "/image/create"))
+                    self.assertEqual(
+                        json.loads(call.kwargs["data"])["toolbox"],
+                        {
+                            "key": tool,
+                            "mode": mode,
+                            "values": values,
+                            "subject": "123",
+                        },
+                    )
+
+    def test_redraw_is_maskless(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.http.side_effect = [
+                response({"id": "987"}),
+                response(
+                    {
+                        "status": "completed",
+                        "outputs": {
+                            "mediaUrls": ["https://storage.example/image.png"],
+                        },
+                    }
+                ),
+                response(b"image", "image/png"),
+            ]
+            args = [
+                "redraw",
+                "--base-image",
+                "123",
+                "--prompt",
+                "Forest",
+                "--strength",
+                "0.5",
+                "--sdedit-preset",
+                "creative",
+                "--output",
+                folder,
+            ]
+            self.assertEqual(pixai.main(args), 0)
+            self.http.assert_not_called()
+            self.assertEqual(pixai.main(args + ["--run"]), 0)
+            call = self.http.call_args_list[0]
+            self.assertEqual(call.args, ("POST", pixai.BASE + "/gen-task/inpaint"))
+            self.assertEqual(
+                json.loads(call.kwargs["data"]),
+                {
+                    "modelPreset": "v1",
+                    "fillType": "inpaint",
+                    "baseImageMediaId": "123",
+                    "prompt": "Forest",
+                    "strength": 0.5,
+                    "sdeditPreset": "creative",
+                },
+            )
+
+    def test_palette_and_capabilities_lookups(self):
+        for args, path in (
+            (["palettes", "--lang", "ja"], "/color-palettes/presets?lang=ja"),
+            (["capabilities", "123"], "/generation-model/123/capabilities"),
+        ):
+            with self.subTest(args=args):
+                self.http.reset_mock()
+                self.http.return_value = response([])
+                self.assertEqual(pixai.main(args), 0)
+                self.http.assert_not_called()
+                self.assertEqual(pixai.main(args + ["--run"]), 0)
+                self.assertEqual(self.http.call_args.args, ("GET", pixai.BASE + path))
+
     def test_upload_sends_raw_bytes_without_api_auth(self):
         self.http.side_effect = [
             response(
