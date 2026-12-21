@@ -243,6 +243,43 @@ class PixAITest(unittest.TestCase):
             self.assertEqual(pixai.main(args[:-1] + [str(output), "--run"]), 1)
             self.http.assert_called_once()
 
+    def test_generation_rejects_inaccessible_output_before_post(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder)
+            args = [
+                "generate",
+                "--model",
+                "123",
+                "--prompt",
+                "Forest",
+                "--output",
+                str(output),
+                "--run",
+            ]
+            with patch.object(pixai.os, "access", return_value=False) as access:
+                self.assertEqual(pixai.main(args), 1)
+            access.assert_called_once_with(output, pixai.os.W_OK | pixai.os.X_OK)
+        self.http.assert_not_called()
+
+    def test_generation_requires_key_before_creating_output(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "images"
+            args = [
+                "generate",
+                "--model",
+                "123",
+                "--prompt",
+                "Forest",
+                "--output",
+                str(output),
+                "--run",
+            ]
+            with patch.dict(pixai.os.environ):
+                pixai.os.environ.pop("PIXAI_API_KEY", None)
+                self.assertEqual(pixai.main(args), 1)
+            self.assertFalse(output.exists())
+        self.http.assert_not_called()
+
     def test_resume_rejects_invalid_id(self):
         self.assertEqual(pixai.main(["resume", "../123", "--run"]), 1)
         self.http.assert_not_called()

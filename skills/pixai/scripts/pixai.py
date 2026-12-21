@@ -32,11 +32,15 @@ def request(method, url, *, headers=None, data=None):
     )
 
 
-def api(method, path, body=None):
+def api_key():
     key = os.environ.get("PIXAI_API_KEY")
     if not key or not re.fullmatch(r"[!-~]+", key):
         raise ValueError("Set PIXAI_API_KEY in the environment.")
-    headers = {"Authorization": f"Bearer {key}", "Accept": "application/json"}
+    return key
+
+
+def api(method, path, body=None):
+    headers = {"Authorization": f"Bearer {api_key()}", "Accept": "application/json"}
     data = None
     if body is not None:
         headers["Content-Type"] = "application/json"
@@ -173,12 +177,15 @@ def generate(args):
         preview("POST", "/image/create", body)
         preview("GET", "/task/{id}")
         return
+    api_key()
     try:
         args.output.mkdir(parents=True, exist_ok=True)
     except OSError:
         raise ValueError(
             "Could not prepare the output directory. Check --output."
         ) from None
+    if not os.access(args.output, os.W_OK | os.X_OK):
+        raise ValueError("Cannot write to the output directory. Check --output.")
     try:
         task_id = identifier(api("POST", "/image/create", body)["id"])
     except HTTPError as error:
