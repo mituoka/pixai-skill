@@ -52,7 +52,8 @@ Use `inpaint-constraints` to check the model's limits before preparing images.
   video. Repeat `--image`, `--video`, or `--audio` as supported by the model.
   Use existing media IDs for video references.
 - Use `upload-audio FILE` for MP3 or WAV clips under 15 MiB. Pass the returned
-  media ID to `--audio`. Use `media-info ID --run` to inspect reference media.
+  media ID to `--audio`. Use `media-info ID` to inspect reference media.
 
 Video previews flag credit costs. A video command with `--run` waits for
-completion and prints the resulting video URL.
+completion and prints the resulting video URL. If the wait times out, retain the
+printed task ID and use `resume TASK_ID` to recover the video URL.

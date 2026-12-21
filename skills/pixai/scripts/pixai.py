@@ -132,11 +132,15 @@ def save_images(task_id, outputs, folder):
         print(destination)
 
 
-def collect_images(task_id, folder):
+def collect_task(task_id, folder=None):
     task = wait_for_task(task_id)
     print(f"Credits consumed: {task.get('paidQuota', 'unavailable')}", flush=True)
+    outputs = task.get("outputs") or {}
+    if folder is None or outputs.get("videoMediaId") is not None:
+        print_video_url(task_id, identifier(outputs["videoMediaId"]))
+        return
     try:
-        save_images(task_id, task.get("outputs") or {}, folder)
+        save_images(task_id, outputs, folder)
     except (HTTPException, URLError, OSError, KeyError, TypeError, ValueError):
         print(
             "Could not save all images. Choose a different directory with "
@@ -149,7 +153,7 @@ def collect_images(task_id, folder):
 def resume(args):
     task_id = identifier(args.id)
     if args.run:
-        collect_images(task_id, args.output)
+        collect_task(task_id, args.output)
     else:
         preview("GET", f"/task/{task_id}")
 
@@ -200,7 +204,7 @@ def submit_image(args, path, body):
                 raise ValueError("PixAI queue is full (10 waiting tasks).") from None
         raise
     print(f"Task {task_id}", flush=True)
-    collect_images(task_id, args.output)
+    collect_task(task_id, args.output)
 
 
 def strength(value, step):
@@ -405,9 +409,10 @@ def video(args):
         return
     task_id = identifier(api("POST", path, body)["id"])
     print(f"Task {task_id}", flush=True)
-    task = wait_for_task(task_id)
-    print(f"Credits consumed: {task.get('paidQuota', 'unavailable')}", flush=True)
-    media_id = identifier(task["outputs"]["videoMediaId"])
+    collect_task(task_id)
+
+
+def print_video_url(task_id, media_id):
     media = api("GET", "/media/batch?" + urlencode({"ids": media_id}))
     for item in media:
         if item["id"] == media_id and item.get("fileUrl"):

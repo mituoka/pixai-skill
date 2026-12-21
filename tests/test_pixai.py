@@ -283,6 +283,33 @@ class PixAITest(unittest.TestCase):
                 )
                 self.assertIn("https://storage.example/movie.mp4", out.getvalue())
 
+    def test_resume_video_uses_only_get_requests(self):
+        self.http.side_effect = [
+            response(
+                {
+                    "status": "completed",
+                    "outputs": {
+                        "videoMediaId": "555",
+                        "mediaIds": ["poster"],
+                    },
+                }
+            ),
+            response([{"id": "555", "fileUrl": "https://storage.example/movie.mp4"}]),
+        ]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(pixai.main(["resume", "987"]), 0)
+            self.http.assert_not_called()
+            self.assertEqual(pixai.main(["resume", "987", "--run"]), 0)
+        self.assertEqual(
+            [call.args for call in self.http.call_args_list],
+            [
+                ("GET", pixai.BASE + "/task/987"),
+                ("GET", pixai.BASE + "/media/batch?ids=555"),
+            ],
+        )
+        self.assertIn("https://storage.example/movie.mp4", out.getvalue())
+
     def test_audio_upload_request(self):
         self.http.side_effect = [
             response(
