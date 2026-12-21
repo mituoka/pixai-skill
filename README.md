@@ -55,5 +55,5 @@ completion and prints the resulting video URL. If the wait times out, use
 ### Task webhooks
 
 Add `--callback-url https://your-server.example/webhook` to `generate` or
-`toolbox` to have PixAI POST task updates to your existing public endpoint.
+`toolbox` to have PixAI POST task updates to your existing public HTTPS endpoint.
 The CLI previews the callback and still polls for results when run.

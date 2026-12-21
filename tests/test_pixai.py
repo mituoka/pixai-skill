@@ -391,9 +391,20 @@ class PixAITest(unittest.TestCase):
                 )
                 self.assertEqual(poll.args, ("GET", pixai.BASE + "/task/987"))
 
-    def test_callback_requires_http_url_without_user_information(self):
+    def test_callback_requires_public_https_url(self):
         for callback in (
             "file:///tmp/hook",
+            "http://hooks.example/",
+            "https://localhost/",
+            "https://host.localhost./",
+            "https://127.0.0.1/",
+            "https://169.254.169.254/",
+            "https://10.0.0.1/",
+            "https://192.168.0.1/",
+            "https://[::1]/",
+            "https://[::ffff:127.0.0.1]/",
+            "https://[fc00::1]/",
+            "https://2130706433/",
             "https://user@hooks.example/",
             "https://hooks.example/#fragment",
         ):
