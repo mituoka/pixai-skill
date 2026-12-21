@@ -15,3 +15,5 @@ python3 skills/pixai/scripts/pixai.py generate --model 123 --prompt "A watercolo
 ```
 
 [PixAI API docs](https://platform.pixai.art/llms.txt) · [MIT License](LICENSE)
+
+See the [contributing guide](CONTRIBUTING.md) to get started.
