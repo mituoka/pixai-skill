@@ -2,5 +2,6 @@
 .env.*
 *.png
 *.jpg
+*.jpeg
 *.webp
 output/
