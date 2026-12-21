@@ -50,3 +50,9 @@ Use `inpaint-constraints --run` to check the model's limits before preparing ima
 
 Video previews flag credit costs. A video command with `--run` waits for
 completion and prints the resulting video URL.
+
+### Task webhooks
+
+Add `--callback-url https://your-server.example/webhook` to `generate` or
+`toolbox` to have PixAI POST task updates to your existing public endpoint.
+The CLI previews the callback and still polls for results when run.

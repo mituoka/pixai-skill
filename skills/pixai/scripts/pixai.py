@@ -178,6 +178,27 @@ def generate(args):
 
 
 def submit_image(args, path, body):
+    callback = getattr(args, "callback_url", None)
+    if callback is not None:
+        try:
+            url = urlsplit(callback)
+            valid = (
+                url.scheme in ("http", "https")
+                and url.hostname
+                and url.username is None
+                and not url.fragment
+                and not re.search(r"[\s\x00-\x1f\x7f]", callback)
+            )
+            # Accessing port validates its syntax and range.
+            port = url.port
+        except ValueError:
+            valid = False
+            port = None
+        if not valid or port == 0:
+            raise ValueError(
+                "Use a public HTTP or HTTPS callback URL without credentials or a fragment."
+            )
+        body["callbackUrl"] = callback
     if not args.run:
         preview("POST", path, body)
         preview("GET", "/task/{id}")
@@ -489,6 +510,10 @@ def main(argv=None):
             )
         command.add_argument("--output", type=Path, default=Path("output"))
     editing.add_argument("--output", type=Path, default=Path("output"))
+    for command in (creation, editing):
+        command.add_argument(
+            "--callback-url", help="public webhook URL for task updates"
+        )
     recovery = operations.add_parser("resume")
     recovery.add_argument("id")
     recovery.add_argument("--output", type=Path, default=Path("output"))
