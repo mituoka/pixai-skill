@@ -32,11 +32,15 @@ def request(method, url, *, headers=None, data=None):
     )
 
 
-def api(method, path, body=None):
+def api_key():
     key = os.environ.get("PIXAI_API_KEY")
     if not key or not re.fullmatch(r"[!-~]+", key):
         raise ValueError("Set PIXAI_API_KEY in the environment.")
-    headers = {"Authorization": f"Bearer {key}", "Accept": "application/json"}
+    return key
+
+
+def api(method, path, body=None):
+    headers = {"Authorization": f"Bearer {api_key()}", "Accept": "application/json"}
     data = None
     if body is not None:
         headers["Content-Type"] = "application/json"
@@ -127,6 +131,28 @@ def save_images(task_id, outputs, folder):
         print(destination)
 
 
+def collect_images(task_id, folder):
+    task = wait_for_task(task_id)
+    print(f"Credits consumed: {task.get('paidQuota', 'unavailable')}", flush=True)
+    try:
+        save_images(task_id, task.get("outputs") or {}, folder)
+    except (HTTPException, URLError, OSError, KeyError, TypeError, ValueError):
+        print(
+            "Could not save all images. Choose a different directory with "
+            f"resume {task_id} --output NEW_DIRECTORY. Media may expire.",
+            file=sys.stderr,
+        )
+        raise
+
+
+def resume(args):
+    task_id = identifier(args.id)
+    if args.run:
+        collect_images(task_id, args.output)
+    else:
+        preview("GET", f"/task/{task_id}")
+
+
 def generate(args):
     body = {"modelVersionId": identifier(args.model), "prompt": args.prompt}
     if len(args.context_image) > 3:
@@ -151,6 +177,15 @@ def generate(args):
         preview("POST", "/image/create", body)
         preview("GET", "/task/{id}")
         return
+    api_key()
+    try:
+        args.output.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        raise ValueError(
+            "Could not prepare the output directory. Check --output."
+        ) from None
+    if not os.access(args.output, os.W_OK | os.X_OK):
+        raise ValueError("Cannot write to the output directory. Check --output.")
     try:
         task_id = identifier(api("POST", "/image/create", body)["id"])
     except HTTPError as error:
@@ -160,9 +195,7 @@ def generate(args):
                 raise ValueError("PixAI queue is full (10 waiting tasks).") from None
         raise
     print(f"Task {task_id}", flush=True)
-    task = wait_for_task(task_id)
-    print(f"Credits consumed: {task.get('paidQuota', 'unavailable')}", flush=True)
-    save_images(task_id, task.get("outputs") or {}, args.output)
+    collect_images(task_id, args.output)
 
 
 def upload(args):
@@ -233,6 +266,9 @@ def main(argv=None):
         ),
     )
     creation.add_argument("--output", type=Path, default=Path("output"))
+    recovery = operations.add_parser("resume")
+    recovery.add_argument("id")
+    recovery.add_argument("--output", type=Path, default=Path("output"))
     operations.add_parser("upload").add_argument("file", type=Path)
     for command in operations.choices.values():
         mode = command.add_mutually_exclusive_group()
@@ -242,6 +278,8 @@ def main(argv=None):
     try:
         if args.operation == "generate":
             generate(args)
+        elif args.operation == "resume":
+            resume(args)
         elif args.operation == "upload":
             upload(args)
         else:

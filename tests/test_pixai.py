@@ -50,6 +50,7 @@ class PixAITest(unittest.TestCase):
                 "0.5",
             ],
             ["upload", "reference.png"],
+            ["resume", "987"],
         ):
             with self.subTest(args=args):
                 out = io.StringIO()
@@ -149,7 +150,10 @@ class PixAITest(unittest.TestCase):
         self.http.side_effect = HTTPError(
             "", 403, "", {}, response({"code": "WAITING_NUM_EXCEEDED"})
         )
-        with contextlib.redirect_stderr(io.StringIO()) as error:
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            contextlib.redirect_stderr(io.StringIO()) as error,
+        ):
             self.assertEqual(
                 pixai.main(
                     [
@@ -158,6 +162,8 @@ class PixAITest(unittest.TestCase):
                         "123",
                         "--prompt",
                         "Forest",
+                        "--output",
+                        folder,
                         "--run",
                     ]
                 ),
@@ -190,3 +196,121 @@ class PixAITest(unittest.TestCase):
             1,
         )
         self.http.assert_not_called()
+
+    def test_quick_reference_commands_preview(self):
+        skill = Path(pixai.__file__).resolve().parents[1] / "SKILL.md"
+        rows = [line for line in skill.read_text().splitlines() if line.startswith("|")]
+        commands = [row.split("`")[1].split() for row in rows[2:]]
+        self.assertEqual(
+            [command[0] for command in commands], ["generate", "search", "upload"]
+        )
+        substitutions = {"VERSION_ID": "123", "PATH": "reference.png"}
+        for command in commands:
+            self.assertNotIn("--run", command)
+            self.assertEqual(
+                pixai.main([substitutions.get(arg, arg) for arg in command]), 0
+            )
+        self.http.assert_not_called()
+
+    def test_generation_prepares_output_only_for_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "nested" / "images"
+            args = [
+                "generate",
+                "--model",
+                "123",
+                "--prompt",
+                "Forest",
+                "--output",
+                str(output),
+            ]
+            self.assertEqual(pixai.main(args + ["--dry-run"]), 0)
+            self.assertFalse(output.parent.exists())
+            output.parent.write_bytes(b"existing")
+            self.assertEqual(pixai.main(args + ["--run"]), 1)
+            self.assertEqual(pixai.main(args[:-1] + [str(output.parent), "--run"]), 1)
+            self.assertEqual(output.parent.read_bytes(), b"existing")
+            self.http.assert_not_called()
+
+            output = Path(folder) / "new" / "images"
+
+            def check_output(method, url, **kwargs):
+                self.assertEqual(method, "POST")
+                self.assertTrue(output.is_dir())
+                raise HTTPError(url, 400, "", {}, None)
+
+            self.http.side_effect = check_output
+            self.assertEqual(pixai.main(args[:-1] + [str(output), "--run"]), 1)
+            self.http.assert_called_once()
+
+    def test_generation_rejects_inaccessible_output_before_post(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder)
+            args = [
+                "generate",
+                "--model",
+                "123",
+                "--prompt",
+                "Forest",
+                "--output",
+                str(output),
+                "--run",
+            ]
+            with patch.object(pixai.os, "access", return_value=False) as access:
+                self.assertEqual(pixai.main(args), 1)
+            access.assert_called_once_with(output, pixai.os.W_OK | pixai.os.X_OK)
+        self.http.assert_not_called()
+
+    def test_generation_requires_key_before_creating_output(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "images"
+            args = [
+                "generate",
+                "--model",
+                "123",
+                "--prompt",
+                "Forest",
+                "--output",
+                str(output),
+                "--run",
+            ]
+            with patch.dict(pixai.os.environ):
+                pixai.os.environ.pop("PIXAI_API_KEY", None)
+                self.assertEqual(pixai.main(args), 1)
+            self.assertFalse(output.exists())
+        self.http.assert_not_called()
+
+    def test_resume_rejects_invalid_id(self):
+        self.assertEqual(pixai.main(["resume", "../123", "--run"]), 1)
+        self.http.assert_not_called()
+
+    def test_resume_only_gets_and_keeps_existing_files(self):
+        url = "https://storage.example/result"
+        task = {"status": "completed", "outputs": {"mediaUrls": [url, url]}}
+        with tempfile.TemporaryDirectory() as folder:
+            existing = Path(folder) / "987-2.png"
+            existing.write_bytes(b"existing")
+            args = ["resume", "987", "--output", folder]
+            self.http.side_effect = [
+                response(task),
+                response(b"first", "image/png"),
+                response(b"second", "image/png"),
+            ]
+            with contextlib.redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(pixai.main(args + ["--run"]), 1)
+            self.assertIn("resume 987 --output NEW_DIRECTORY", error.getvalue())
+            self.assertEqual((Path(folder) / "987-1.png").read_bytes(), b"first")
+            self.assertEqual(existing.read_bytes(), b"existing")
+
+            self.http.side_effect = [
+                response(task),
+                response(b"first", "image/png"),
+                response(b"second", "image/png"),
+            ]
+            recovered = Path(folder) / "recovered"
+            self.assertEqual(pixai.main(args[:-1] + [str(recovered), "--run"]), 0)
+            self.assertEqual((recovered / "987-2.png").read_bytes(), b"second")
+        self.assertEqual(
+            [call.args for call in self.http.call_args_list],
+            [("GET", f"{pixai.BASE}/task/987"), ("GET", url), ("GET", url)] * 2,
+        )
