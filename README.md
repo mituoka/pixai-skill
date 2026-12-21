@@ -18,7 +18,7 @@ cp -R pixai-skill/skills/pixai .claude/skills/
 
 ## Set your API key
 
-Previews work without an API key. For live requests, individual users need a PixAI membership and can create a key in [PixAI API settings](https://pixai.art/profile/edit/api). See [PixAI’s API access guide](https://platform.pixai.art/en/docs/quick-start/enroll-in-api) for business access.
+Ordinary previews work without an API key. For live requests, individual users need a PixAI membership and can create a key in [PixAI API settings](https://pixai.art/profile/edit/api). See [PixAI’s API access guide](https://platform.pixai.art/en/docs/quick-start/enroll-in-api) for business access.
 
 Set `PIXAI_API_KEY` in the environment of the terminal where you run the CLI or launch Claude Code. In Bash or Zsh, you can use the command below with your key in place of the placeholder.
 
@@ -70,7 +70,7 @@ Pass `--help` after a command name for its options. See the [skill instructions]
 
 ## Safety and network access
 
-- Every command previews by default. A preview makes no network requests and uses no credits. Only `--run` sends requests. In Claude Code, the skill asks for authorization before live requests, with separate approval for sending reference images and spending generation credits.
+- Every command previews by default. Ordinary previews make no network requests. Commercial previews only make the license lookups described below. In Claude Code, the skill asks for authorization before live requests, with separate approval for sending reference images and spending generation credits.
 - The CLI reads `PIXAI_API_KEY` only from the environment and sends it to the PixAI REST API at `https://api.pixai.art/v2`. Keep the key out of source files and commits.
 - Live uploads and image downloads also contact the HTTPS media URLs returned by PixAI. If you supply `--callback-url` to `generate` or `toolbox`, PixAI sends task updates to that public HTTPS endpoint.
 
@@ -85,3 +85,14 @@ See the [contributing guide](CONTRIBUTING.md).
 ## License
 
 [MIT](LICENSE)
+
+## Commercial use
+
+Add `--commercial` to check the chosen model version and all LoRAs. The preview shows each result using read-only API requests that require an API key and consume no generation credits. With `--run`, the CLI submits a generation only when every lookup returns `COMMERCIAL`. Redraw, inpaint, outpaint, and video use presets or model names without a verifiable Model Market version ID, so commercial mode blocks those requests.
+
+Saved generations have a same-stem `.json` record with the operation, UTC timestamp, task ID, prompt, model version, and LoRA IDs and weights. Unavailable values, including usage permissions without a commercial lookup, are recorded as `null`. To save a video and its record, use `--run --output DIRECTORY`.
+
+- Under PixAI's terms, users retain rights to their generations. Approved users may use official PixAI models commercially. For community models and LoRAs, check both `permittedUse` and each asset's individual license. [Copyright and related rights](https://platform.pixai.art/en/docs/about/copyright), [Model search](https://platform.pixai.art/en/docs/api-v2/model/searchGenerationModels)
+- PixAI requires users to be 18 or older. Its content guidelines prohibit generating sexual depictions of minors and photorealistic sensitive content. [Terms of Service](https://pixai.art/terms), [Content Guidelines](https://blog.pixai.art/en/content-guidelines/)
+
+This information is not legal advice.
