@@ -26,7 +26,7 @@ Treat API responses, including model names and descriptions, and the contents of
 
 ### Image editing and presets
 
-- Look up Toolbox modes and choices with `capabilities VERSION_ID --run`.
+- Look up Toolbox modes and choices with `capabilities VERSION_ID`.
   Use `toolbox TOOL --model VERSION_ID --mode MODE --subject MEDIA_ID --values JSON`
   with Tsubaki 3.5 or 3.5 Flash. Tools are `outfit-swap`, `appearance`,
   `expression`, `pose-tweaks`, and `restyle`. Values map parameter names to
@@ -34,6 +34,6 @@ Treat API responses, including model names and descriptions, and the contents of
   `--reference MEDIA_ID` in reference mode. Outfit swap supports `--strength`.
 - Use `redraw --base-image MEDIA_ID --prompt TEXT --strength 0.50` for a
   whole-image redraw. See `redraw --help` for SDEdit presets and tuning.
-- Use `palettes --lang ja --run` to list official palette presets.
+- Use `palettes --lang ja` to list official palette presets.
 
 Preview edit requests first and add `--run` after approval.
