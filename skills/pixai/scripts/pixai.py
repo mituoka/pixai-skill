@@ -296,12 +296,21 @@ def edit_image(args):
 
 
 def upload(args):
-    mime = IMAGE_TYPES.get(args.file.suffix.lower())
-    if mime is None:
-        raise ValueError("Use a PNG, JPEG or WebP input.")
+    audio = args.operation == "upload-audio"
+    suffix = args.file.suffix.lower()
+    if audio:
+        mime = {".mp3": "audio/mpeg", ".wav": "audio/wav"}.get(suffix)
+        if mime is None:
+            raise ValueError("Use a WAV or MP3 input.")
+    else:
+        mime = IMAGE_TYPES.get(suffix)
+        if mime is None:
+            raise ValueError("Use a PNG, JPEG or WebP input.")
+    path = "/media/audio" if audio else "/media/image"
     options = {"isEphemeral": True}
+    registration = {} if audio else options
     if not args.run:
-        preview("POST", "/media/image/upload-url", options)
+        preview("POST", f"{path}/upload-url", options)
         print(
             json.dumps(
                 {
@@ -313,19 +322,98 @@ def upload(args):
             )
         )
         preview(
-            "POST", "/media/image/register", dict(options, externalId="{externalId}")
+            "POST", f"{path}/register", dict(registration, externalId="{externalId}")
         )
         return
-    data = args.file.read_bytes()
-    target = api("POST", "/media/image/upload-url", options)
+    if audio:
+        limit = 15 * 1024 * 1024
+        with args.file.open("rb") as source:
+            data = source.read(limit)
+        if len(data) >= limit:
+            raise ValueError("Audio clips must be under 15 MiB.")
+    else:
+        data = args.file.read_bytes()
+    target = api("POST", f"{path}/upload-url", options)
     with request(
         "PUT", media_url(target["uploadUrl"]), headers={"Content-Type": mime}, data=data
     ):
         pass
     media = api(
-        "POST", "/media/image/register", dict(options, externalId=target["externalId"])
+        "POST", f"{path}/register", dict(registration, externalId=target["externalId"])
     )
     print(media["id"])
+
+
+FRAME_MODELS = ("tbkv1.0.1", "tbkv1.0")
+REFERENCE_LIMITS = {
+    "tbkv1.0.1": (6, 0, 3, 5, 15),
+    "tbkv1.0": (6, 0, 3, 5, 15),
+    "v4.0": (9, 3, 3, 4, 15),
+    "v4.0.1": (9, 3, 3, 4, 15),
+    "v4.0.3": (30, 10, 10, 4, 30),
+    "v3.3": (7, 0, 0, 3, 16),
+}
+
+
+def video(args):
+    fields = {
+        "model": args.model,
+        "prompt": args.prompt,
+        "duration": args.duration,
+        "mode": args.mode,
+        "generateAudio": args.generate_audio,
+        "audioLanguage": args.audio_language,
+    }
+    if args.operation == "frame-video":
+        fields["firstFrameMediaId"] = identifier(args.first_frame)
+        if args.last_frame is not None:
+            fields["lastFrameMediaId"] = identifier(args.last_frame)
+        minimum, maximum = 5, 15
+    else:
+        images, videos, audio, minimum, maximum = REFERENCE_LIMITS[args.model]
+        if not (args.image or args.video or (args.model == "v4.0.3" and args.audio)):
+            raise ValueError(
+                "Supply at least one reference supported by the video model."
+            )
+        for kind, ids, limit in (
+            ("Image", args.image, images),
+            ("Video", args.video, videos),
+            ("Audio", args.audio, audio),
+        ):
+            if len(ids) > limit:
+                raise ValueError(
+                    f"{args.model} accepts up to {limit} {kind.lower()} references."
+                )
+            if ids:
+                fields[f"reference{kind}MediaIds"] = [
+                    identifier(value) for value in ids
+                ]
+        if args.model.startswith("v4.0") and args.ratio in ("2:3", "3:2"):
+            raise ValueError(f"{args.model} does not support that aspect ratio.")
+        if args.model == "v4.0.3" and args.mode == "professional":
+            raise ValueError("v4.0.3 does not support professional mode.")
+        fields["ratio"] = args.ratio
+    if args.duration is not None and not minimum <= args.duration <= maximum:
+        raise ValueError(f"Duration must be between {minimum} and {maximum} seconds.")
+    body = {key: value for key, value in fields.items() if value is not None}
+    path = f"/{args.operation}/create"
+    if not args.run:
+        print("Video generation can consume substantial credits.", file=sys.stderr)
+        preview("POST", path, body)
+        preview("GET", "/task/{id}")
+        preview("GET", "/media/batch?ids={videoMediaId}")
+        return
+    task_id = identifier(api("POST", path, body)["id"])
+    print(f"Task {task_id}", flush=True)
+    task = wait_for_task(task_id)
+    print(f"Credits consumed: {task.get('paidQuota', 'unavailable')}", flush=True)
+    media_id = identifier(task["outputs"]["videoMediaId"])
+    media = api("GET", "/media/batch?" + urlencode({"ids": media_id}))
+    for item in media:
+        if item["id"] == media_id and item.get("fileUrl"):
+            print(media_url(item["fileUrl"]))
+            return
+    raise ValueError(f"Task {task_id} is missing a video URL.")
 
 
 def main(argv=None):
@@ -405,6 +493,29 @@ def main(argv=None):
     recovery.add_argument("id")
     recovery.add_argument("--output", type=Path, default=Path("output"))
     operations.add_parser("upload").add_argument("file", type=Path)
+    operations.add_parser("upload-audio").add_argument("file", type=Path)
+    operations.add_parser("media-info").add_argument("id")
+    frame = operations.add_parser("frame-video")
+    frame.add_argument("--model", choices=FRAME_MODELS, required=True)
+    frame.add_argument("--first-frame", required=True)
+    frame.add_argument("--last-frame")
+    reference = operations.add_parser("reference-video")
+    reference.add_argument("--model", choices=REFERENCE_LIMITS, required=True)
+    for kind in ("image", "video", "audio"):
+        reference.add_argument(f"--{kind}", action="append", default=[])
+    reference.add_argument(
+        "--ratio",
+        choices=("adaptive", "1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "21:9"),
+    )
+    for command in (frame, reference):
+        command.add_argument("--prompt")
+        command.add_argument("--duration", type=int)
+        command.add_argument("--mode", choices=("basic", "professional"))
+        command.add_argument("--generate-audio", action=argparse.BooleanOptionalAction)
+        command.add_argument(
+            "--audio-language",
+            choices=("none", "chinese", "english", "japanese", "korean"),
+        )
     for command in operations.choices.values():
         mode = command.add_mutually_exclusive_group()
         mode.add_argument("--run", action="store_true", help="send the requests")
@@ -419,7 +530,9 @@ def main(argv=None):
             edit_image(args)
         elif args.operation == "resume":
             resume(args)
-        elif args.operation == "upload":
+        elif args.operation in ("frame-video", "reference-video"):
+            video(args)
+        elif args.operation in ("upload", "upload-audio"):
             upload(args)
         else:
             if args.operation == "search":
@@ -433,6 +546,8 @@ def main(argv=None):
                 path = "/generation-model/search?" + urlencode(
                     {key: value for key, value in filters.items() if value is not None}
                 )
+            elif args.operation == "media-info":
+                path = f"/media/{identifier(args.id)}/info"
             elif args.operation == "version":
                 path = f"/generation-model-version/{identifier(args.id)}"
             elif args.operation == "inpaint-constraints":

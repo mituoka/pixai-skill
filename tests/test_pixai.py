@@ -230,6 +230,92 @@ class PixAITest(unittest.TestCase):
                 self.assertEqual(pixai.main(args + ["--run"]), 0)
                 self.assertEqual(self.http.call_args.args, ("GET", pixai.BASE + path))
 
+    def test_video_requests_and_results(self):
+        for operation, options, expected in (
+            ("frame-video", ["--first-frame", "123"], {"firstFrameMediaId": "123"}),
+            (
+                "reference-video",
+                ["--image", "123", "--audio", "456"],
+                {"referenceImageMediaIds": ["123"], "referenceAudioMediaIds": ["456"]},
+            ),
+        ):
+            with self.subTest(operation=operation):
+                self.http.reset_mock()
+                self.http.side_effect = [
+                    response({"id": "987"}),
+                    response(
+                        {"status": "completed", "outputs": {"videoMediaId": "555"}}
+                    ),
+                    response(
+                        [{"id": "555", "fileUrl": "https://storage.example/movie.mp4"}]
+                    ),
+                ]
+                args = [
+                    operation,
+                    "--model",
+                    "tbkv1.0.1",
+                    "--no-generate-audio",
+                    *options,
+                ]
+                notice = io.StringIO()
+                with contextlib.redirect_stderr(notice):
+                    self.assertEqual(pixai.main(args), 0)
+                self.assertIn("credits", notice.getvalue())
+                self.http.assert_not_called()
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(pixai.main(args + ["--run"]), 0)
+                post, poll, lookup = self.http.call_args_list
+                self.assertEqual(
+                    post.args, ("POST", pixai.BASE + f"/{operation}/create")
+                )
+                self.assertEqual(
+                    json.loads(post.kwargs["data"]),
+                    {
+                        "model": "tbkv1.0.1",
+                        "generateAudio": False,
+                        **expected,
+                    },
+                )
+                self.assertEqual(poll.args, ("GET", pixai.BASE + "/task/987"))
+                self.assertEqual(
+                    lookup.args, ("GET", pixai.BASE + "/media/batch?ids=555")
+                )
+                self.assertIn("https://storage.example/movie.mp4", out.getvalue())
+
+    def test_audio_upload_request(self):
+        self.http.side_effect = [
+            response(
+                {"uploadUrl": "https://storage.example/audio", "externalId": "ext"}
+            ),
+            response(b""),
+            response({"id": "123"}),
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            clip = Path(folder) / "voice.mp3"
+            args = ["upload-audio", str(clip)]
+            self.assertEqual(pixai.main(args), 0)
+            self.http.assert_not_called()
+            clip.write_bytes(b"audio")
+            self.assertEqual(pixai.main(args + ["--run"]), 0)
+        target, put, register = self.http.call_args_list
+        self.assertEqual(target.args, ("POST", pixai.BASE + "/media/audio/upload-url"))
+        self.assertEqual(put.args, ("PUT", "https://storage.example/audio"))
+        self.assertEqual(
+            put.kwargs, {"headers": {"Content-Type": "audio/mpeg"}, "data": b"audio"}
+        )
+        self.assertEqual(register.args, ("POST", pixai.BASE + "/media/audio/register"))
+        self.assertEqual(json.loads(register.kwargs["data"]), {"externalId": "ext"})
+
+    def test_media_info_request(self):
+        self.http.return_value = response({"id": "123"})
+        self.assertEqual(pixai.main(["media-info", "123"]), 0)
+        self.http.assert_not_called()
+        self.assertEqual(pixai.main(["media-info", "123", "--run"]), 0)
+        self.assertEqual(
+            self.http.call_args.args, ("GET", pixai.BASE + "/media/123/info")
+        )
+
     def test_upload_sends_raw_bytes_without_api_auth(self):
         self.http.side_effect = [
             response(

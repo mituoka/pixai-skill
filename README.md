@@ -37,3 +37,16 @@ Upload the images first. The mask is white where PixAI edits and black where it
 preserves the image. Paint the white area gray (`#808080`) in the masked image.
 For outpaint, place the original on a larger white canvas and mask the extension.
 Use `inpaint-constraints --run` to check the model's limits before preparing images.
+
+### Video and audio
+
+- Use `frame-video --model tbkv1.0.1 --first-frame MEDIA_ID` to animate an
+  image. Add `--last-frame MEDIA_ID` to set the final frame.
+- Use `reference-video --model MODEL --image MEDIA_ID` for reference-guided
+  video. Repeat `--image`, `--video`, or `--audio` as supported by the model.
+  Use existing media IDs for video references.
+- Use `upload-audio FILE` for MP3 or WAV clips under 15 MiB. Pass the returned
+  media ID to `--audio`. Use `media-info ID --run` to inspect reference media.
+
+Video previews flag credit costs. A video command with `--run` waits for
+completion and prints the resulting video URL.
