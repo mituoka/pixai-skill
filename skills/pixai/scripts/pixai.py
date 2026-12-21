@@ -8,6 +8,7 @@ import sys
 import time
 from decimal import Decimal, InvalidOperation
 from http.client import HTTPException
+from ipaddress import ip_address
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
@@ -181,7 +182,46 @@ def generate(args):
     submit_image(args, "/image/create", body)
 
 
+def public_callback_url(value):
+    error = "Use a public HTTPS callback URL without credentials or a fragment."
+    if re.search(r"[\s\x00-\x1f\x7f\\]", value):
+        raise ValueError(error)
+    try:
+        url = urlsplit(value)
+        port = url.port
+    except ValueError:
+        raise ValueError(error) from None
+    if (
+        url.scheme != "https"
+        or not url.hostname
+        or url.username is not None
+        or url.fragment
+        or port == 0
+    ):
+        raise ValueError(error)
+    host = url.hostname.rstrip(".")
+    if "%" in host:
+        raise ValueError(error)
+    try:
+        address = ip_address(host)
+    except ValueError:
+        # A fully qualified hostname also excludes shorthand or hexadecimal IPv4 literals.
+        if not re.fullmatch(
+            r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}", host
+        ):
+            raise ValueError(error) from None
+        if host.endswith((".localhost", ".local", ".localdomain", ".internal")):
+            raise ValueError(error) from None
+    else:
+        if not address.is_global or address.is_multicast:
+            raise ValueError(error)
+    return value
+
+
 def submit_image(args, path, body):
+    callback = getattr(args, "callback_url", None)
+    if callback is not None:
+        body["callbackUrl"] = public_callback_url(callback)
     if not args.run:
         preview("POST", path, body)
         preview("GET", "/task/{id}")
@@ -494,6 +534,10 @@ def main(argv=None):
             )
         command.add_argument("--output", type=Path, default=Path("output"))
     editing.add_argument("--output", type=Path, default=Path("output"))
+    for command in (creation, editing):
+        command.add_argument(
+            "--callback-url", help="public HTTPS webhook URL for task updates"
+        )
     recovery = operations.add_parser("resume")
     recovery.add_argument("id")
     recovery.add_argument("--output", type=Path, default=Path("output"))

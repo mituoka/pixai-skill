@@ -57,3 +57,10 @@ Use `inpaint-constraints` to check the model's limits before preparing images.
 Video previews flag credit costs. A video command with `--run` waits for
 completion and prints the resulting video URL. If the wait times out, retain the
 printed task ID and use `resume TASK_ID` to recover the video URL.
+
+### Task webhooks
+
+Add `--callback-url https://your-server.example/webhook` to `generate` or
+`toolbox` to have PixAI POST task updates to a public HTTPS endpoint.
+Use only the callback URL supplied by the user.
+The CLI previews the callback and still polls for results when run.

@@ -343,6 +343,89 @@ class PixAITest(unittest.TestCase):
             self.http.call_args.args, ("GET", pixai.BASE + "/media/123/info")
         )
 
+    def test_image_webhook_is_previewed_and_sent(self):
+        callback = "https://hooks.example/pixai?project=1"
+        for options in (
+            ["generate", "--model", "123", "--prompt", "forest"],
+            [
+                "toolbox",
+                "restyle",
+                "--mode",
+                "default",
+                "--model",
+                "2084181602237314823",
+                "--subject",
+                "123",
+            ],
+        ):
+            with (
+                self.subTest(operation=options[0]),
+                tempfile.TemporaryDirectory() as folder,
+            ):
+                self.http.reset_mock()
+                self.http.side_effect = [
+                    response({"id": "987"}),
+                    response(
+                        {
+                            "status": "completed",
+                            "outputs": {
+                                "mediaUrls": ["https://storage.example/image.png"],
+                            },
+                        }
+                    ),
+                    response(b"image", "image/png"),
+                ]
+                args = [*options, "--callback-url", callback, "--output", folder]
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(pixai.main(args), 0)
+                self.http.assert_not_called()
+                self.assertEqual(
+                    json.loads(out.getvalue().splitlines()[0])["body"]["callbackUrl"],
+                    callback,
+                )
+                self.assertEqual(pixai.main(args + ["--run"]), 0)
+                post, poll, _ = self.http.call_args_list
+                self.assertEqual(
+                    json.loads(post.kwargs["data"])["callbackUrl"], callback
+                )
+                self.assertEqual(poll.args, ("GET", pixai.BASE + "/task/987"))
+
+    def test_callback_requires_public_https_url(self):
+        for callback in (
+            "file:///tmp/hook",
+            "http://hooks.example/",
+            "https://localhost/",
+            "https://host.localhost./",
+            "https://127.0.0.1/",
+            "https://169.254.169.254/",
+            "https://10.0.0.1/",
+            "https://192.168.0.1/",
+            "https://[::1]/",
+            "https://[::ffff:127.0.0.1]/",
+            "https://[fc00::1]/",
+            "https://2130706433/",
+            "https://user@hooks.example/",
+            "https://hooks.example/#fragment",
+        ):
+            with self.subTest(callback=callback):
+                self.assertEqual(
+                    pixai.main(
+                        [
+                            "generate",
+                            "--model",
+                            "123",
+                            "--prompt",
+                            "forest",
+                            "--callback-url",
+                            callback,
+                            "--run",
+                        ]
+                    ),
+                    1,
+                )
+        self.http.assert_not_called()
+
     def test_upload_sends_raw_bytes_without_api_auth(self):
         self.http.side_effect = [
             response(
