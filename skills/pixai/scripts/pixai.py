@@ -1,0 +1,283 @@
+"""Preview or execute the supported PixAI REST v2 workflows."""
+
+import argparse
+import json
+import os
+import re
+import sys
+import time
+from http.client import HTTPException
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+BASE = "https://api.pixai.art/v2"
+IMAGE_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def request(method, url, *, headers=None, data=None):
+    return build_opener(NoRedirect()).open(
+        Request(url, data=data, headers=headers or {}, method=method), timeout=30
+    )
+
+
+def api(method, path, body=None):
+    key = os.environ.get("PIXAI_API_KEY")
+    if not key or not re.fullmatch(r"[!-~]+", key):
+        raise ValueError("Set PIXAI_API_KEY in the environment.")
+    headers = {"Authorization": f"Bearer {key}", "Accept": "application/json"}
+    data = None
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body).encode()
+    with request(method, BASE + path, headers=headers, data=data) as response:
+        return json.load(response)
+
+
+def media_url(url):
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname or parts.username is not None:
+        raise ValueError("Expected an HTTPS media URL without user information.")
+    return url
+
+
+def identifier(value):
+    if not re.fullmatch(r"[0-9]+", value):
+        raise ValueError("Expected a numeric PixAI ID.")
+    return value
+
+
+def preview(method, path, body=None):
+    item = {"method": method, "url": BASE + path if path.startswith("/") else path}
+    if body is not None:
+        item["body"] = body
+    print(json.dumps(item, ensure_ascii=False))
+
+
+def wait_for_task(task_id):
+    deadline = time.monotonic() + 600
+    retry_delay = 2
+    while time.monotonic() < deadline:
+        time.sleep(retry_delay)
+        try:
+            task = api("GET", f"/task/{task_id}")
+        except HTTPError as error:
+            if error.code not in (404, 429) and not 500 <= error.code < 600:
+                raise
+            retry_delay = min(retry_delay * 2, 16)
+            continue
+        retry_delay = 2
+        status = task["status"]
+        if status == "completed":
+            return task
+        if status in ("failed", "cancelled"):
+            raise ValueError(f"Task {task_id} {status}.")
+        if status not in ("waiting", "running"):
+            raise ValueError(f"Unexpected status for task {task_id}.")
+    raise ValueError(f"Timed out waiting for task {task_id}.")
+
+
+def save_images(task_id, outputs, folder):
+    ids = outputs.get("mediaIds", [])
+    urls = list(outputs.get("mediaUrls") or [])
+    if ids and (len(urls) != len(ids) or not all(urls)):
+        resolved = api("GET", "/media/batch?" + urlencode({"ids": ",".join(ids)}))
+        by_id = {
+            item["id"]: next(
+                (
+                    entry["url"]
+                    for entry in item.get("urls") or []
+                    if entry.get("variant") == "PUBLIC" and entry.get("url")
+                ),
+                item.get("fileUrl"),
+            )
+            for item in resolved
+        }
+        urls = [
+            (urls[index] if index < len(urls) else None) or by_id.get(media_id)
+            for index, media_id in enumerate(ids)
+        ]
+    if not urls or not all(urls):
+        raise ValueError(f"Task {task_id} is missing image URLs.")
+    folder.mkdir(parents=True, exist_ok=True)
+    for index, url in enumerate(urls, 1):
+        with request("GET", media_url(url)) as response:
+            content_type = response.headers.get_content_type()
+            suffix = next(
+                (ext for ext, mime in IMAGE_TYPES.items() if mime == content_type),
+                None,
+            )
+            if suffix is None:
+                raise ValueError("Unexpected image download content type.")
+            data = response.read()
+        destination = folder / f"{task_id}-{index}{suffix}"
+        with destination.open("xb") as output:
+            output.write(data)
+        print(destination)
+
+
+def generate(args):
+    body = {"modelVersionId": identifier(args.model), "prompt": args.prompt}
+    if len(args.context_image) > 3:
+        raise ValueError("Use at most three context images.")
+    if args.context_image and args.lora:
+        raise ValueError("PixAI forbids combining context images and LoRAs.")
+    if args.context_image:
+        body["contextImages"] = [identifier(value) for value in args.context_image]
+    if args.lora:
+        loras = []
+        for version_id, value in args.lora:
+            weight = float(value)
+            if not 0 <= weight <= 1:
+                raise ValueError("LoRA weight must be between 0 and 1.")
+            loras.append({"modelId": identifier(version_id), "weight": weight})
+        if len(loras) > 15:
+            raise ValueError("Use at most 15 LoRAs, subject to your plan's limit.")
+        body["loras"] = loras
+    if args.aspect_ratio:
+        body["aspectRatio"] = args.aspect_ratio
+    if not args.run:
+        preview("POST", "/image/create", body)
+        preview("GET", "/task/{id}")
+        return
+    try:
+        task_id = identifier(api("POST", "/image/create", body)["id"])
+    except HTTPError as error:
+        if error.code == 403:
+            failure = json.load(error)
+            if failure.get("code") == "WAITING_NUM_EXCEEDED":
+                raise ValueError("PixAI queue is full (10 waiting tasks).") from None
+        raise
+    print(f"Task {task_id}", flush=True)
+    task = wait_for_task(task_id)
+    print(f"Credits consumed: {task.get('paidQuota', 'unavailable')}", flush=True)
+    save_images(task_id, task.get("outputs") or {}, args.output)
+
+
+def upload(args):
+    mime = IMAGE_TYPES.get(args.file.suffix.lower())
+    if mime is None:
+        raise ValueError("Use a PNG, JPEG or WebP input.")
+    options = {"isEphemeral": True}
+    if not args.run:
+        preview("POST", "/media/image/upload-url", options)
+        print(
+            json.dumps(
+                {
+                    "method": "PUT",
+                    "url": "{uploadUrl}",
+                    "file": str(args.file),
+                    "headers": {"Content-Type": mime},
+                }
+            )
+        )
+        preview(
+            "POST", "/media/image/register", dict(options, externalId="{externalId}")
+        )
+        return
+    data = args.file.read_bytes()
+    target = api("POST", "/media/image/upload-url", options)
+    with request(
+        "PUT", media_url(target["uploadUrl"]), headers={"Content-Type": mime}, data=data
+    ):
+        pass
+    media = api(
+        "POST", "/media/image/register", dict(options, externalId=target["externalId"])
+    )
+    print(media["id"])
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    operations = parser.add_subparsers(dest="operation", required=True)
+    search = operations.add_parser("search")
+    search.add_argument("--type", choices=("ALL", "MODEL", "LORA"), default="ALL")
+    search.add_argument("--keyword")
+    search.add_argument("--lora-base-model-types")
+    search.add_argument("--permitted-use", choices=("COMMERCIAL", "PERSONAL"))
+    search.add_argument("--offset", type=int)
+    for operation in ("version", "sizes"):
+        operations.add_parser(operation).add_argument("id")
+    creation = operations.add_parser("generate")
+    creation.add_argument("--model", required=True)
+    creation.add_argument("--prompt", required=True)
+    creation.add_argument(
+        "--lora", nargs=2, action="append", default=[], metavar=("VERSION_ID", "WEIGHT")
+    )
+    creation.add_argument("--context-image", action="append", default=[])
+    creation.add_argument(
+        "--aspect-ratio",
+        choices=(
+            "1:1",
+            "2:3",
+            "3:2",
+            "3:4",
+            "4:3",
+            "3:5",
+            "5:3",
+            "9:16",
+            "16:9",
+            "1:3",
+            "3:1",
+        ),
+    )
+    creation.add_argument("--output", type=Path, default=Path("output"))
+    operations.add_parser("upload").add_argument("file", type=Path)
+    for command in operations.choices.values():
+        mode = command.add_mutually_exclusive_group()
+        mode.add_argument("--run", action="store_true", help="send the requests")
+        mode.add_argument("--dry-run", action="store_true", help="preview (default)")
+    args = parser.parse_args(argv)
+    try:
+        if args.operation == "generate":
+            generate(args)
+        elif args.operation == "upload":
+            upload(args)
+        else:
+            if args.operation == "search":
+                filters = {
+                    "usageType": args.type,
+                    "keyword": args.keyword,
+                    "loraBaseModelTypes": args.lora_base_model_types,
+                    "permittedUse": args.permitted_use,
+                    "offset": args.offset,
+                }
+                path = "/generation-model/search?" + urlencode(
+                    {key: value for key, value in filters.items() if value is not None}
+                )
+            elif args.operation == "version":
+                path = f"/generation-model-version/{identifier(args.id)}"
+            else:
+                path = f"/generation-model/{identifier(args.id)}/size-config"
+            if args.run:
+                print(json.dumps(api("GET", path), ensure_ascii=False, indent=2))
+            else:
+                preview("GET", path)
+    except HTTPError as error:
+        print(f"HTTP {error.code}", file=sys.stderr)
+        return 1
+    except (HTTPException, URLError, OSError):
+        print("Network or file operation failed.", file=sys.stderr)
+        return 1
+    except (KeyError, TypeError, json.JSONDecodeError):
+        print("Unexpected PixAI response.", file=sys.stderr)
+        return 1
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
