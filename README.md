@@ -49,7 +49,8 @@ Use `inpaint-constraints --run` to check the model's limits before preparing ima
   media ID to `--audio`. Use `media-info ID --run` to inspect reference media.
 
 Video previews flag credit costs. A video command with `--run` waits for
-completion and prints the resulting video URL.
+completion and prints the resulting video URL. If the wait times out, use
+`resume TASK_ID --run` with the printed task ID to recover the URL.
 
 ### Task webhooks
 

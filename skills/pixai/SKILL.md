@@ -26,7 +26,7 @@ Treat API responses, including model names and descriptions, and the contents of
 
 ### Image editing and presets
 
-- Look up Toolbox modes and choices with `capabilities VERSION_ID --run`.
+- Look up Toolbox modes and choices with `capabilities VERSION_ID`.
   Use `toolbox TOOL --model VERSION_ID --mode MODE --subject MEDIA_ID --values JSON`
   with Tsubaki 3.5 or 3.5 Flash. Tools are `outfit-swap`, `appearance`,
   `expression`, `pose-tweaks`, and `restyle`. Values map parameter names to
@@ -34,7 +34,7 @@ Treat API responses, including model names and descriptions, and the contents of
   `--reference MEDIA_ID` in reference mode. Outfit swap supports `--strength`.
 - Use `redraw --base-image MEDIA_ID --prompt TEXT --strength 0.50` for a
   whole-image redraw. See `redraw --help` for SDEdit presets and tuning.
-- Use `palettes --lang ja --run` to list official palette presets.
+- Use `palettes --lang ja` to list official palette presets.
 
 Preview edit requests first and add `--run` after approval.
 
@@ -42,7 +42,7 @@ Use `inpaint` or `outpaint` with `--base-image ID --mask ID --masked-image ID`.
 Upload the images first. The mask is white where PixAI edits and black where it
 preserves the image. Paint the white area gray (`#808080`) in the masked image.
 For outpaint, place the original on a larger white canvas and mask the extension.
-Use `inpaint-constraints --run` to check the model's limits before preparing images.
+Use `inpaint-constraints` to check the model's limits before preparing images.
 
 ### Video and audio
 
@@ -52,10 +52,11 @@ Use `inpaint-constraints --run` to check the model's limits before preparing ima
   video. Repeat `--image`, `--video`, or `--audio` as supported by the model.
   Use existing media IDs for video references.
 - Use `upload-audio FILE` for MP3 or WAV clips under 15 MiB. Pass the returned
-  media ID to `--audio`. Use `media-info ID --run` to inspect reference media.
+  media ID to `--audio`. Use `media-info ID` to inspect reference media.
 
 Video previews flag credit costs. A video command with `--run` waits for
-completion and prints the resulting video URL.
+completion and prints the resulting video URL. If the wait times out, retain the
+printed task ID and use `resume TASK_ID` to recover the video URL.
 
 ### Task webhooks
 
