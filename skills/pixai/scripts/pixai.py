@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import time
+from decimal import Decimal, InvalidOperation
 from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -173,8 +174,12 @@ def generate(args):
         body["loras"] = loras
     if args.aspect_ratio:
         body["aspectRatio"] = args.aspect_ratio
+    submit_image(args, "/image/create", body)
+
+
+def submit_image(args, path, body):
     if not args.run:
-        preview("POST", "/image/create", body)
+        preview("POST", path, body)
         preview("GET", "/task/{id}")
         return
     api_key()
@@ -187,7 +192,7 @@ def generate(args):
     if not os.access(args.output, os.W_OK | os.X_OK):
         raise ValueError("Cannot write to the output directory. Check --output.")
     try:
-        task_id = identifier(api("POST", "/image/create", body)["id"])
+        task_id = identifier(api("POST", path, body)["id"])
     except HTTPError as error:
         if error.code == 403:
             failure = json.load(error)
@@ -196,6 +201,90 @@ def generate(args):
         raise
     print(f"Task {task_id}", flush=True)
     collect_images(task_id, args.output)
+
+
+def strength(value, step):
+    try:
+        number = Decimal(value)
+        if number.is_finite() and 0 <= number <= 1 and number % step == 0:
+            return float(number)
+    except InvalidOperation:
+        pass
+    raise ValueError(f"Strength must be between 0 and 1 in steps of {step}.")
+
+
+def toolbox(args):
+    if args.model not in ("2084181602237314823", "2088487252071792482"):
+        raise ValueError("Toolbox requires Tsubaki 3.5 or Tsubaki 3.5 Flash.")
+    try:
+        values = json.loads(args.values)
+    except json.JSONDecodeError:
+        raise ValueError("--values must be a JSON object.") from None
+    if not isinstance(values, dict) or "" in values:
+        raise ValueError("--values must be a JSON object.")
+    for choice in values.values():
+        if not isinstance(choice, dict) or len(choice) != 1:
+            raise ValueError(
+                "Each Toolbox value needs one option, color or text field."
+            )
+        kind, value = next(iter(choice.items()))
+        if kind not in ("option", "color", "text") or not isinstance(value, str):
+            raise ValueError(
+                "Each Toolbox value needs one option, color or text string."
+            )
+        if kind == "color" and not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+            raise ValueError("Toolbox colors must use #RRGGBB.")
+    edit = {
+        "key": args.tool,
+        "mode": args.mode,
+        "values": values,
+        "subject": identifier(args.subject),
+    }
+    reference_mode = (
+        args.tool in ("outfit-swap", "pose-tweaks") and args.mode == "reference"
+    )
+    if reference_mode != (args.reference is not None):
+        raise ValueError("--reference is required for reference mode only.")
+    if reference_mode:
+        edit["reference"] = identifier(args.reference)
+    if args.strength is not None:
+        if args.tool != "outfit-swap":
+            raise ValueError("Only outfit-swap supports --strength.")
+        edit["strength"] = strength(args.strength, Decimal("0.05"))
+    submit_image(
+        args,
+        "/image/create",
+        {"modelVersionId": args.model, "prompt": "Toolbox edit", "toolbox": edit},
+    )
+
+
+def redraw(args):
+    if len(args.prompt) > 10000:
+        raise ValueError("Use a prompt of at most 10000 characters.")
+    body = {
+        "modelPreset": "v1",
+        "fillType": "inpaint",
+        "baseImageMediaId": identifier(args.base_image),
+        "prompt": args.prompt,
+        "strength": strength(args.strength, Decimal("0.01")),
+    }
+    if args.sdedit_preset is not None:
+        if not 1 <= len(args.sdedit_preset) <= 64:
+            raise ValueError("Use an SDEdit preset name of 1 to 64 characters.")
+        body["sdeditPreset"] = args.sdedit_preset
+    tuning = {
+        "spectralScale": args.spectral_scale,
+        "hfsBlurSigma": args.hfs_blur_sigma,
+        "hfsEnd": args.hfs_end,
+        "colorCorrection": args.color_correction,
+    }
+    tuning = {key: value for key, value in tuning.items() if value is not None}
+    for key, value in tuning.items():
+        if not 0 <= value <= (32 if key == "hfsBlurSigma" else 1):
+            raise ValueError(f"Invalid SDEdit value for {key}.")
+    if tuning:
+        body["sdedit"] = tuning
+    submit_image(args, "/gen-task/inpaint", body)
 
 
 def upload(args):
@@ -240,7 +329,7 @@ def main(argv=None):
     search.add_argument("--lora-base-model-types")
     search.add_argument("--permitted-use", choices=("COMMERCIAL", "PERSONAL"))
     search.add_argument("--offset", type=int)
-    for operation in ("version", "sizes"):
+    for operation in ("version", "sizes", "capabilities"):
         operations.add_parser(operation).add_argument("id")
     creation = operations.add_parser("generate")
     creation.add_argument("--model", required=True)
@@ -266,6 +355,33 @@ def main(argv=None):
         ),
     )
     creation.add_argument("--output", type=Path, default=Path("output"))
+    operations.add_parser("palettes").add_argument("--lang")
+    editing = operations.add_parser("toolbox")
+    editing.add_argument(
+        "tool",
+        choices=("outfit-swap", "appearance", "expression", "pose-tweaks", "restyle"),
+    )
+    editing.add_argument("--model", required=True)
+    editing.add_argument("--mode", required=True)
+    editing.add_argument("--subject", required=True)
+    editing.add_argument("--reference")
+    editing.add_argument(
+        "--values", default="{}", help="Toolbox choices as a JSON object"
+    )
+    editing.add_argument("--strength")
+    whole_image = operations.add_parser("redraw")
+    whole_image.add_argument("--base-image", required=True)
+    whole_image.add_argument("--prompt", required=True)
+    whole_image.add_argument("--strength", required=True)
+    whole_image.add_argument("--sdedit-preset")
+    whole_image.add_argument("--spectral-scale", type=float)
+    whole_image.add_argument("--hfs-blur-sigma", type=float)
+    whole_image.add_argument("--hfs-end", type=float)
+    whole_image.add_argument(
+        "--color-correction", action=argparse.BooleanOptionalAction
+    )
+    for command in (editing, whole_image):
+        command.add_argument("--output", type=Path, default=Path("output"))
     recovery = operations.add_parser("resume")
     recovery.add_argument("id")
     recovery.add_argument("--output", type=Path, default=Path("output"))
@@ -278,6 +394,10 @@ def main(argv=None):
     try:
         if args.operation == "generate":
             generate(args)
+        elif args.operation == "toolbox":
+            toolbox(args)
+        elif args.operation == "redraw":
+            redraw(args)
         elif args.operation == "resume":
             resume(args)
         elif args.operation == "upload":
@@ -296,6 +416,12 @@ def main(argv=None):
                 )
             elif args.operation == "version":
                 path = f"/generation-model-version/{identifier(args.id)}"
+            elif args.operation == "palettes":
+                path = "/color-palettes/presets"
+                if args.lang is not None:
+                    path += "?" + urlencode({"lang": args.lang})
+            elif args.operation == "capabilities":
+                path = f"/generation-model/{identifier(args.id)}/capabilities"
             else:
                 path = f"/generation-model/{identifier(args.id)}/size-config"
             if args.run:

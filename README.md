@@ -17,3 +17,17 @@ python3 skills/pixai/scripts/pixai.py generate --model 123 --prompt "A watercolo
 [PixAI API docs](https://platform.pixai.art/llms.txt) · [MIT License](LICENSE)
 
 See the [contributing guide](CONTRIBUTING.md) to get started.
+
+### Image editing and presets
+
+Use `toolbox TOOL --model VERSION_ID --mode MODE --subject MEDIA_ID --values JSON`
+for `outfit-swap`, `appearance`, `expression`, `pose-tweaks`, or `restyle`.
+Toolbox requires Tsubaki 3.5 or Tsubaki 3.5 Flash. Run `capabilities VERSION_ID --run`
+to see the current modes and choices. For example, use `--mode default --values
+'{"expression":{"option":"smile"}}'` with `expression`. Outfit and pose reference
+modes use `--reference MEDIA_ID`. Outfit swap also accepts `--strength`.
+
+Use `redraw --base-image MEDIA_ID --prompt TEXT --strength 0.50` to redraw a
+whole image. Add `--sdedit-preset NAME` or see `redraw --help` for fine-tuning options.
+Use `palettes --lang ja --run` to list the official color palettes.
+Commands preview by default. Add `--run` to send the requests.
