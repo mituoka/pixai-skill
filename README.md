@@ -1,59 +1,87 @@
 # pixai-skill
 
-PixAI 公式 REST API v2 を使う Claude Code 用の非公式スキルです。モデル・LoRA の検索と確認、参照画像のアップロード、画像生成とローカル保存に対応します。PixAI との提携はありません。
+[日本語](README.ja.md)
 
-`skills/pixai` をプロジェクトの `.claude/skills/` にコピーしてください。Python 3.9 以降で動きます。実行するには PixAI メンバーシップに加入し、[API 設定](https://pixai.art/profile/edit/api)でキーを発行して環境変数 `PIXAI_API_KEY` に設定してください。既定では送信内容を表示します。`--run` で実際に通信し、画像生成にはクレジットを消費します。
+Generate and edit images, create videos, and find models and LoRAs in Claude Code with the PixAI REST API v2.
 
-An unofficial Claude Code skill for the PixAI REST API v2. It searches models and LoRAs, uploads reference images, and generates and saves images. It has no affiliation with PixAI.
+## Install
 
-Copy `skills/pixai` into your project's `.claude/skills/` directory and use Python 3.9 or later. For live requests, join a PixAI membership, issue a key in [API settings](https://pixai.art/profile/edit/api), and set `PIXAI_API_KEY` in your environment. Commands preview requests by default. `--run` makes live requests, and image generation consumes credits.
+You’ll need Claude Code, Git, and Python 3.9 or later. The CLI uses Python’s standard library.
+
+Run these commands from the root of the Claude Code project where you want to use the skill.
 
 ```sh
-python3 skills/pixai/scripts/pixai.py search --type LORA --keyword watercolor --dry-run
-python3 skills/pixai/scripts/pixai.py upload reference.png --dry-run
-python3 skills/pixai/scripts/pixai.py generate --model 123 --prompt "A watercolor landscape" --dry-run
+git clone https://github.com/mituoka/pixai-skill.git
+mkdir -p .claude/skills
+cp -R pixai-skill/skills/pixai .claude/skills/
 ```
 
-[PixAI API docs](https://platform.pixai.art/llms.txt) · [MIT License](LICENSE)
+## Set your API key
 
-See the [contributing guide](CONTRIBUTING.md) to get started.
+Previews work without an API key. For live requests, individual users need a PixAI membership and can create a key in [PixAI API settings](https://pixai.art/profile/edit/api). See [PixAI’s API access guide](https://platform.pixai.art/en/docs/quick-start/enroll-in-api) for business access.
 
-### Image editing and presets
+Set `PIXAI_API_KEY` in the environment of the terminal where you run the CLI or launch Claude Code. In Bash or Zsh, you can use the command below with your key in place of the placeholder.
 
-Use `toolbox TOOL --model VERSION_ID --mode MODE --subject MEDIA_ID --values JSON`
-for `outfit-swap`, `appearance`, `expression`, `pose-tweaks`, or `restyle`.
-Toolbox requires Tsubaki 3.5 or Tsubaki 3.5 Flash. Run `capabilities VERSION_ID --run`
-to see the current modes and choices. For example, use `--mode default --values
-'{"expression":{"option":"smile"}}'` with `expression`. Outfit and pose reference
-modes use `--reference MEDIA_ID`. Outfit swap also accepts `--strength`.
+```sh
+export PIXAI_API_KEY='YOUR_PIXAI_API_KEY'
+```
 
-Use `redraw --base-image MEDIA_ID --prompt TEXT --strength 0.50` to redraw a
-whole image. Add `--sdedit-preset NAME` or see `redraw --help` for fine-tuning options.
-Use `palettes --lang ja --run` to list the official color palettes.
-Commands preview by default. Add `--run` to send the requests.
+## Generate your first image
 
-Use `inpaint` or `outpaint` with `--base-image ID --mask ID --masked-image ID`.
-Upload the images first. The mask is white where PixAI edits and black where it
-preserves the image. Paint the white area gray (`#808080`) in the masked image.
-For outpaint, place the original on a larger white canvas and mask the extension.
-Use `inpaint-constraints --run` to check the model's limits before preparing images.
+From your project root, preview a request using the model version from [PixAI’s first API call guide](https://platform.pixai.art/en/docs/quick-start/first-api-call).
 
-### Video and audio
+```sh
+python3 .claude/skills/pixai/scripts/pixai.py generate --model 2024383379556065549 --prompt "A watercolor landscape" --dry-run
+```
 
-- Use `frame-video --model tbkv1.0.1 --first-frame MEDIA_ID` to animate an
-  image. Add `--last-frame MEDIA_ID` to set the final frame.
-- Use `reference-video --model MODEL --image MEDIA_ID` for reference-guided
-  video. Repeat `--image`, `--video`, or `--audio` as supported by the model.
-  Use existing media IDs for video references.
-- Use `upload-audio FILE` for MP3 or WAV clips under 15 MiB. Pass the returned
-  media ID to `--audio`. Use `media-info ID --run` to inspect reference media.
+Check the request shown in the preview. When you’re ready to spend PixAI credits, send it with `--run`.
 
-Video previews flag credit costs. A video command with `--run` waits for
-completion and prints the resulting video URL. If the wait times out, use
-`resume TASK_ID --run` with the printed task ID to recover the URL.
+```sh
+python3 .claude/skills/pixai/scripts/pixai.py generate --model 2024383379556065549 --prompt "A watercolor landscape" --run
+```
 
-### Task webhooks
+The CLI prints the task ID, waits for the result, and saves the image under `output/` by default. Use `--output` to choose another directory. If the wait times out, keep the task ID for `resume`.
 
-Add `--callback-url https://your-server.example/webhook` to `generate` or
-`toolbox` to have PixAI POST task updates to your existing public HTTPS endpoint.
-The CLI previews the callback and still polls for results when run.
+To choose a different model, use `search` with `--type MODEL` and take `latestAvailableVersionId` from the live response. Use `sizes` to check the available sizes for that version.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `search` | Find models or LoRAs by keyword, with filters for LoRA base models and permitted use. |
+| `version` | Show details for a model version ID. |
+| `sizes` | List the image sizes available for a model version. |
+| `capabilities` | Look up a model version’s Toolbox modes and choices. |
+| `generate` | Generate and save images from a prompt, with optional LoRAs or reference images. |
+| `palettes` | List PixAI color palettes, optionally by language. |
+| `toolbox` | Edit outfits, appearance, expression, pose, or style with Tsubaki 3.5 or 3.5 Flash. |
+| `inpaint-constraints` | Look up limits for preparing inpainting inputs. |
+| `redraw` | Redraw an entire image with a prompt and strength setting. |
+| `inpaint` | Edit a masked area using the base image, mask, and masked image IDs. |
+| `outpaint` | Extend an image using the base image, mask, and masked image IDs. |
+| `resume` | Retrieve an existing task by ID and save its images or print its video URL. |
+| `upload` | Upload a PNG, JPEG, or WebP reference and obtain a media ID. |
+| `upload-audio` | Upload an MP3 or WAV clip under 15 MiB and obtain a media ID. |
+| `media-info` | Inspect media by ID. |
+| `frame-video` | Animate a first frame, optionally with a final frame, and print the video URL. |
+| `reference-video` | Generate a video from image, video, or audio media IDs supported by the selected model and print the video URL. |
+
+Pass `--help` after a command name for its options. See the [skill instructions](skills/pixai/SKILL.md) for editing and reference workflows.
+
+## Safety and network access
+
+- Every command previews by default. A preview makes no network requests and uses no credits. Only `--run` sends requests. In Claude Code, the skill asks for authorization before live requests, with separate approval for sending reference images and spending generation credits.
+- The CLI reads `PIXAI_API_KEY` only from the environment and sends it to the PixAI REST API at `https://api.pixai.art/v2`. Keep the key out of source files and commits.
+- Live uploads and image downloads also contact the HTTPS media URLs returned by PixAI. If you supply `--callback-url` to `generate` or `toolbox`, PixAI sends task updates to that public HTTPS endpoint.
+
+## Unofficial project
+
+This community project is independent of PixAI and uses the [official PixAI REST API](https://platform.pixai.art/en/docs).
+
+## Contributing
+
+See the [contributing guide](CONTRIBUTING.md).
+
+## License
+
+[MIT](LICENSE)
