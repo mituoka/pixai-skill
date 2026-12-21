@@ -5,7 +5,7 @@ description: Search PixAI models and LoRAs, inspect model versions and sizes, up
 
 # PixAI
 
-Run `python3 scripts/pixai.py` with the script path relative to this skill directory. The CLI previews every operation by default. Use `--run` only when the user authorizes the API operation, including sending any input image or spending credits on generation. The script reads `PIXAI_API_KEY` from the environment for live requests.
+Run `python3 scripts/pixai.py` with the script path relative to this skill directory. The CLI previews every operation by default. Use `--run` only when the user authorizes the API operation, including sending any input image or spending credits on generation. The script reads `PIXAI_API_KEY` from the environment for live requests. Get the user's approval before using `--commercial`, even in a preview. It sends authenticated GET requests to verify model and LoRA permissions without spending generation credits. Get separate approval for generation with `--run`.
 
 | Goal | Start with |
 | --- | --- |
@@ -55,8 +55,10 @@ Use `inpaint-constraints` to check the model's limits before preparing images.
   media ID to `--audio`. Use `media-info ID` to inspect reference media.
 
 Video previews flag credit costs. A video command with `--run` waits for
-completion and prints the resulting video URL. If the wait times out, retain the
-printed task ID and use `resume TASK_ID` to recover the video URL.
+completion and prints the video URL. With `--output DIRECTORY`, it saves the video
+and its JSON record instead. If waiting or saving fails, retain the printed task
+ID and use `resume TASK_ID --run` to recover the video URL. Video model versions
+cannot currently be verified, so `--commercial` blocks video submission.
 
 ### Task webhooks
 

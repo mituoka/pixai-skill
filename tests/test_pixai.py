@@ -59,6 +59,238 @@ class PixAITest(unittest.TestCase):
                 self.assertIn("https://api.pixai.art/v2/", out.getvalue())
         self.http.assert_not_called()
 
+    def test_commercial_preview_checks_all_versions_and_blocks_personal_use(self):
+        args = [
+            "generate",
+            "--model",
+            "123",
+            "--prompt",
+            "Forest",
+            "--lora",
+            "456",
+            "0.5",
+            "--commercial",
+        ]
+        for use in ("COMMERCIAL", "PERSONAL", None):
+            with self.subTest(use=use):
+                self.http.reset_mock()
+                self.http.side_effect = [
+                    response({"id": "123", "modelId": "12"}),
+                    response({"id": "12", "permittedUse": "COMMERCIAL"}),
+                    response({"id": "456", "modelId": "45"}),
+                    response({"id": "45", "permittedUse": use}),
+                ]
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    cli = args if use == "COMMERCIAL" else args + ["--run"]
+                    self.assertEqual(pixai.main(cli), 0 if use == "COMMERCIAL" else 1)
+                self.assertIn("Model version 123: COMMERCIAL", out.getvalue())
+                self.assertIn(use or "permittedUse unavailable", out.getvalue())
+                self.assertEqual(
+                    '"method": "POST"' in out.getvalue(), use == "COMMERCIAL"
+                )
+                self.assertEqual(
+                    [call.args for call in self.http.call_args_list],
+                    [
+                        ("GET", pixai.BASE + path)
+                        for path in (
+                            "/generation-model-version/123",
+                            "/generation-model/12",
+                            "/generation-model-version/456",
+                            "/generation-model/45",
+                        )
+                    ],
+                )
+
+    def test_commercial_run_records_verified_lora_weight_and_permission(self):
+        self.http.side_effect = [
+            response({"id": "123", "modelId": "12"}),
+            response({"id": "12", "permittedUse": "COMMERCIAL"}),
+            response({"id": "456", "modelId": "45"}),
+            response({"id": "45", "permittedUse": "COMMERCIAL"}),
+            response({"id": "987"}),
+            response(
+                {
+                    "status": "completed",
+                    "outputs": {"mediaUrls": ["https://storage.example/image"]},
+                }
+            ),
+            response(b"image", "image/png"),
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            args = [
+                "generate",
+                "--model",
+                "123",
+                "--lora",
+                "456",
+                "0.5",
+                "--commercial",
+                "--prompt",
+                "Forest",
+                "--run",
+                "--output",
+                folder,
+            ]
+            self.assertEqual(pixai.main(args), 0)
+            record = json.loads((Path(folder) / "987-1.json").read_text())
+            self.assertEqual(
+                record["model"], {"versionId": "123", "permittedUse": "COMMERCIAL"}
+            )
+            self.assertEqual(
+                record["loras"],
+                [{"id": "456", "weight": 0.5, "permittedUse": "COMMERCIAL"}],
+            )
+        self.assertEqual(
+            [call.args[0] for call in self.http.call_args_list],
+            ["GET", "GET", "GET", "GET", "POST", "GET", "GET"],
+        )
+
+    def test_commercial_blocks_unverifiable_edit_and_video_models(self):
+        for command in (
+            [
+                "redraw",
+                "--base-image",
+                "123",
+                "--prompt",
+                "Forest",
+                "--strength",
+                "0.5",
+            ],
+            ["frame-video", "--model", "tbkv1.0.1", "--first-frame", "123"],
+        ):
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                self.assertEqual(pixai.main(command + ["--commercial", "--run"]), 1)
+            self.assertIn("verifiable model version ID", stderr.getvalue())
+        self.http.assert_not_called()
+
+    def test_video_output_has_sidecar_and_scrubs_secrets(self):
+        self.http.side_effect = [
+            response({"id": "987"}),
+            response({"status": "completed", "outputs": {"videoMediaId": "555"}}),
+            response([{"id": "555", "fileUrl": "https://storage.example/signed"}]),
+            response(b"video", "video/mp4"),
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(
+                pixai.main(
+                    [
+                        "frame-video",
+                        "--model",
+                        "tbkv1.0.1",
+                        "--first-frame",
+                        "123",
+                        "--prompt",
+                        "Forest mock https://storage.example/?sig=hidden",
+                        "--output",
+                        folder,
+                        "--run",
+                    ]
+                ),
+                0,
+            )
+            self.assertEqual((Path(folder) / "987-1.mp4").read_bytes(), b"video")
+            record = json.loads((Path(folder) / "987-1.json").read_text())
+            self.assertEqual(record["operation"], "frame-video")
+            self.assertEqual(record["taskId"], "987")
+            self.assertEqual(record["prompt"], "Forest [redacted] [URL redacted]")
+            self.assertTrue(record["timestampUtc"].endswith("+00:00"))
+            self.assertEqual(record["model"], {"versionId": None, "permittedUse": None})
+            self.assertEqual(record["loras"], [])
+            self.assertEqual(self.http.call_args.kwargs, {})
+
+    def test_video_save_failure_prints_recovery_command_without_url(self):
+        url = "https://storage.example/movie.mp4?signature=hidden"
+        for content_type in ("application/octet-stream", "video/mp4"):
+            with (
+                self.subTest(content_type=content_type),
+                tempfile.TemporaryDirectory() as folder,
+            ):
+                existing = Path(folder) / "987-1.mp4"
+                existing.write_bytes(b"existing")
+                self.http.side_effect = [
+                    response({"id": "987"}),
+                    response(
+                        {"status": "completed", "outputs": {"videoMediaId": "555"}}
+                    ),
+                    response([{"id": "555", "fileUrl": url}]),
+                    response(b"video", content_type),
+                ]
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with (
+                    contextlib.redirect_stdout(stdout),
+                    contextlib.redirect_stderr(stderr),
+                ):
+                    result = pixai.main(
+                        [
+                            "frame-video",
+                            "--model",
+                            "tbkv1.0.1",
+                            "--first-frame",
+                            "123",
+                            "--output",
+                            folder,
+                            "--run",
+                        ]
+                    )
+                self.assertEqual(result, 1)
+                self.assertIn("Task 987", stdout.getvalue())
+                self.assertIn("resume 987 --run", stderr.getvalue())
+                self.assertNotIn(url, stdout.getvalue() + stderr.getvalue())
+                self.assertEqual(existing.read_bytes(), b"existing")
+
+    def test_sidecar_collision_preserves_existing_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            media = Path(folder) / "987-1.png"
+            sidecar = media.with_suffix(".json")
+            sidecar.write_text("existing")
+            with self.assertRaises(FileExistsError):
+                pixai.save_media(media, b"image", {"taskId": "987"})
+            self.assertEqual(sidecar.read_text(), "existing")
+            self.assertFalse(media.exists())
+
+    def test_readmes_cover_commercial_use(self):
+        root = Path(__file__).resolve().parents[1]
+        for filename, heading, (age, legal, minors, realism), guidelines in (
+            (
+                "README.md",
+                "## Commercial use",
+                (
+                    "18 or older",
+                    "not legal advice",
+                    "sexual depictions of minors",
+                    "photorealistic sensitive content",
+                ),
+                "https://blog.pixai.art/en/content-guidelines/",
+            ),
+            (
+                "README.ja.md",
+                "## 商用利用",
+                (
+                    "18 歳以上",
+                    "法的助言ではありません",
+                    "未成年の性的表現",
+                    "実写風のセンシティブ表現",
+                ),
+                "https://blog.pixai.art/ja/content-guidelines-ja-2/",
+            ),
+        ):
+            with self.subTest(filename=filename):
+                section = (root / filename).read_text().split(heading, 1)[1]
+                for requirement in (
+                    age,
+                    legal,
+                    minors,
+                    realism,
+                    "permittedUse",
+                    "--commercial",
+                    "https://platform.pixai.art/en/docs/about/copyright",
+                    "https://pixai.art/terms",
+                    guidelines,
+                ):
+                    self.assertIn(requirement, section)
+
     def test_editing_requests(self):
         cases = (
             ("outfit-swap", "preset", {"outfit": {"option": "kimono"}}),
@@ -501,6 +733,11 @@ class PixAITest(unittest.TestCase):
                     0,
                 )
             self.assertEqual((Path(folder) / "987-1.png").read_bytes(), b"result")
+            record = json.loads((Path(folder) / "987-1.json").read_text())
+            self.assertEqual(
+                record["model"], {"versionId": "123", "permittedUse": None}
+            )
+            self.assertEqual(record["prompt"], "Forest")
         self.assertIn("Credits consumed: 42", out.getvalue())
         self.assertEqual([call.args[0] for call in self.sleep.call_args_list], [2, 4])
         self.assertEqual(self.http.call_args.kwargs, {})

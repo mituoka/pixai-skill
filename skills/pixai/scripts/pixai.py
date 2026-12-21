@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import time
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from http.client import HTTPException
 from ipaddress import ip_address
@@ -94,7 +95,90 @@ def wait_for_task(task_id):
     raise ValueError(f"Timed out waiting for task {task_id}.")
 
 
-def save_images(task_id, outputs, folder):
+def permitted_use(version_id):
+    version = api("GET", f"/generation-model-version/{version_id}")
+    if not isinstance(version, dict) or version.get("id") != version_id:
+        return None
+    model_id = version.get("modelId")
+    if not isinstance(model_id, str) or not re.fullmatch(r"[0-9]+", model_id):
+        return None
+    model = api("GET", f"/generation-model/{model_id}")
+    if not isinstance(model, dict) or model.get("id") != model_id:
+        return None
+    use = model.get("permittedUse")
+    return use if use in ("COMMERCIAL", "PERSONAL") else None
+
+
+def generation_record(args, body):
+    version_id = body.get("modelVersionId")
+    loras = [
+        {"id": lora["modelId"], "weight": lora["weight"], "permittedUse": None}
+        for lora in body.get("loras", [])
+    ]
+    model = {"versionId": version_id, "permittedUse": None}
+    if args.commercial:
+        if version_id is None:
+            raise ValueError(
+                f"Commercial check blocked {args.operation}: PixAI does not expose "
+                "a verifiable model version ID for this preset or video model."
+            )
+        checks = {}
+        for item, label, asset_id in [
+            (model, "Model version", version_id),
+            *((lora, "LoRA version", lora["id"]) for lora in loras),
+        ]:
+            if asset_id not in checks:
+                try:
+                    checks[asset_id] = permitted_use(asset_id)
+                except (HTTPException, URLError, OSError, ValueError):
+                    checks[asset_id] = None
+            use = checks[asset_id]
+            item["permittedUse"] = use
+            print(f"{label} {asset_id}: {use or 'permittedUse unavailable'}")
+        if any(use != "COMMERCIAL" for use in checks.values()):
+            raise ValueError("Commercial check blocked: every asset needs COMMERCIAL.")
+    if not args.run:
+        return None
+    prompt = body.get("prompt")
+    if prompt is not None:
+        # Prompts can contain pasted credentials or signed input URLs.
+        prompt = re.sub(r"(?i)https?://[^\s<>]+", "[URL redacted]", prompt)
+        prompt = prompt.replace(api_key(), "[redacted]")
+    # Keep timezone.utc for Python 3.9 compatibility.
+    timestamp = datetime.now(timezone.utc).isoformat()  # noqa: UP017
+    return {
+        "operation": args.operation,
+        "model": model,
+        "loras": loras,
+        "prompt": prompt,
+        "timestampUtc": timestamp,
+    }
+
+
+def save_media(destination, data, record):
+    sidecar = destination.with_suffix(".json")
+    if record is None:
+        with destination.open("xb") as output:
+            output.write(data)
+        return
+
+    encoded = json.dumps(record, ensure_ascii=False, indent=2) + "\n"
+    sidecar_created = False
+    output = destination.open("xb")
+    try:
+        with output:
+            with sidecar.open("x", encoding="utf-8") as metadata:
+                sidecar_created = True
+                metadata.write(encoded)
+            output.write(data)
+    except OSError:
+        destination.unlink()
+        if sidecar_created:
+            sidecar.unlink()
+        raise
+
+
+def save_images(task_id, outputs, folder, record=None):
     ids = outputs.get("mediaIds", [])
     urls = list(outputs.get("mediaUrls") or [])
     if ids and (len(urls) != len(ids) or not all(urls)):
@@ -128,20 +212,32 @@ def save_images(task_id, outputs, folder):
                 raise ValueError("Unexpected image download content type.")
             data = response.read()
         destination = folder / f"{task_id}-{index}{suffix}"
-        with destination.open("xb") as output:
-            output.write(data)
+        save_media(destination, data, record)
         print(destination)
 
 
-def collect_task(task_id, folder=None):
+def collect_task(task_id, folder=None, record=None):
+    if record is not None:
+        record = {**record, "taskId": task_id}
     task = wait_for_task(task_id)
     print(f"Credits consumed: {task.get('paidQuota', 'unavailable')}", flush=True)
     outputs = task.get("outputs") or {}
     if folder is None or outputs.get("videoMediaId") is not None:
-        print_video_url(task_id, identifier(outputs["videoMediaId"]))
+        try:
+            print_video_url(
+                task_id, identifier(outputs["videoMediaId"]), folder, record
+            )
+        except (HTTPException, URLError, OSError, KeyError, TypeError, ValueError):
+            if folder is not None and record is not None:
+                print(
+                    f"Could not save video for task {task_id}. "
+                    f"Use resume {task_id} --run to recover the video URL.",
+                    file=sys.stderr,
+                )
+            raise
         return
     try:
-        save_images(task_id, outputs, folder)
+        save_images(task_id, outputs, folder, record)
     except (HTTPException, URLError, OSError, KeyError, TypeError, ValueError):
         print(
             "Could not save all images. Choose a different directory with "
@@ -222,6 +318,7 @@ def submit_image(args, path, body):
     callback = getattr(args, "callback_url", None)
     if callback is not None:
         body["callbackUrl"] = public_callback_url(callback)
+    record = generation_record(args, body)
     if not args.run:
         preview("POST", path, body)
         preview("GET", "/task/{id}")
@@ -244,7 +341,7 @@ def submit_image(args, path, body):
                 raise ValueError("PixAI queue is full (10 waiting tasks).") from None
         raise
     print(f"Task {task_id}", flush=True)
-    collect_task(task_id, args.output)
+    collect_task(task_id, args.output, record)
 
 
 def strength(value, step):
@@ -441,22 +538,35 @@ def video(args):
         raise ValueError(f"Duration must be between {minimum} and {maximum} seconds.")
     body = {key: value for key, value in fields.items() if value is not None}
     path = f"/{args.operation}/create"
+    record = generation_record(args, body)
     if not args.run:
         print("Video generation can consume substantial credits.", file=sys.stderr)
         preview("POST", path, body)
         preview("GET", "/task/{id}")
         preview("GET", "/media/batch?ids={videoMediaId}")
         return
+    if args.output is not None:
+        args.output.mkdir(parents=True, exist_ok=True)
     task_id = identifier(api("POST", path, body)["id"])
     print(f"Task {task_id}", flush=True)
-    collect_task(task_id)
+    collect_task(task_id, args.output, record)
 
 
-def print_video_url(task_id, media_id):
+def print_video_url(task_id, media_id, folder=None, record=None):
     media = api("GET", "/media/batch?" + urlencode({"ids": media_id}))
     for item in media:
         if item["id"] == media_id and item.get("fileUrl"):
-            print(media_url(item["fileUrl"]))
+            url = media_url(item["fileUrl"])
+            if folder is not None and record is not None:
+                with request("GET", url) as response:
+                    if response.headers.get_content_type() != "video/mp4":
+                        raise ValueError("Unexpected video download content type.")
+                    data = response.read()
+                destination = folder / f"{task_id}-1.mp4"
+                save_media(destination, data, record)
+                print(destination)
+            else:
+                print(url)
             return
     raise ValueError(f"Task {task_id} is missing a video URL.")
 
@@ -564,6 +674,20 @@ def main(argv=None):
         command.add_argument(
             "--audio-language",
             choices=("none", "chinese", "english", "japanese", "korean"),
+        )
+    for command in (frame, reference):
+        command.add_argument("--output", type=Path, help="save video to this directory")
+    for operation in (
+        "generate",
+        "toolbox",
+        "redraw",
+        "inpaint",
+        "outpaint",
+        "frame-video",
+        "reference-video",
+    ):
+        operations.choices[operation].add_argument(
+            "--commercial", action="store_true", help="verify commercial model use"
         )
     for command in operations.choices.values():
         mode = command.add_mutually_exclusive_group()

@@ -18,7 +18,7 @@ cp -R pixai-skill/skills/pixai .claude/skills/
 
 ## API キーを用意する
 
-プレビューは API キーなしで使えます。個人で実行するには PixAI メンバーシップに加入し、[PixAI の API 設定](https://pixai.art/profile/edit/api)でキーを発行します。法人利用については [PixAI の API 利用ガイド](https://platform.pixai.art/en/docs/quick-start/enroll-in-api)を参照してください。
+通常のプレビューは API キーなしで使えます。個人で実行するには PixAI メンバーシップに加入し、[PixAI の API 設定](https://pixai.art/profile/edit/api)でキーを発行します。法人利用については [PixAI の API 利用ガイド](https://platform.pixai.art/en/docs/quick-start/enroll-in-api)を参照してください。
 
 CLI を使う、または Claude Code を起動するターミナルで環境変数 `PIXAI_API_KEY` を設定します。Bash や Zsh では、以下のプレースホルダーを発行したキーに置き換えて実行できます。
 
@@ -70,7 +70,7 @@ CLI はタスク ID を表示して完了を待ち、既定では `output/` に�
 
 ## 安全性と外部通信
 
-- すべてのコマンドは既定でプレビューになり、外部通信もクレジットの消費も発生しません。通信するのは `--run` を明示した場合だけです。Claude Code では、スキルは実行前にユーザーの承認を求め、参照画像の送信と生成クレジットの消費はそれぞれ確認します。
+- すべてのコマンドは既定でプレビューになります。通常のプレビューは外部通信を行いません。商用プレビューは下記のライセンス確認のみ行います。Claude Code では、スキルは実行前にユーザーの承認を求め、参照画像の送信と生成クレジットの消費はそれぞれ確認します。
 - CLI は環境変数 `PIXAI_API_KEY` からのみキーを読み込み、PixAI REST API の `https://api.pixai.art/v2` に送信します。キーはソースファイルやコミットに含めないでください。
 - アップロードと生成画像のダウンロードでは、PixAI が返す HTTPS のメディア URL にも通信します。`generate` や `toolbox` に `--callback-url` を指定すると、PixAI が指定された公開 HTTPS エンドポイントへタスクの更新を送信します。
 
@@ -85,3 +85,14 @@ PixAI との提携はありません。[PixAI 公式 REST API](https://platform.
 ## ライセンス
 
 [MIT](LICENSE)
+
+## 商用利用
+
+`--commercial` を付けると、指定したモデルのバージョンとすべての LoRA の利用条件を確認します。プレビューでも確認結果を表示します。確認には API キーが必要で、読み取り専用の GET は生成クレジットを消費しません。`--run` で生成を送信するのは、すべてが `COMMERCIAL` の場合だけです。Redraw・Inpaint・Outpaint・動画は、プリセットやモデル名から Model Market のバージョン ID を確認できないため、商用モードでは送信を止めます。
+
+保存した生成物の横には、操作名、UTC 日時、タスク ID、プロンプト、モデルのバージョン、LoRA の ID と重みを同名の `.json` に記録します。商用確認を行わなかった場合の利用条件など、取得できない値は `null` です。動画と記録を保存するには `--run --output DIRECTORY` を指定します。
+
+- PixAI の規約上、生成物の権利は利用者に帰属します。PixAI 公式モデルは承認された利用者が商用利用できます。コミュニティのモデルや LoRA は、`permittedUse` と個別のライセンスの両方を確認してください。[著作権と関連する権利](https://platform.pixai.art/en/docs/about/copyright)、[モデル検索](https://platform.pixai.art/en/docs/api-v2/model/searchGenerationModels)
+- PixAI を利用できるのは 18 歳以上です。未成年の性的表現や実写風のセンシティブ表現の生成は禁止されています。[利用規約](https://pixai.art/terms)、[コンテンツガイドライン](https://blog.pixai.art/ja/content-guidelines-ja-2/)
+
+この説明は法的助言ではありません。
