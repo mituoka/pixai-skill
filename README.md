@@ -31,3 +31,9 @@ Use `redraw --base-image MEDIA_ID --prompt TEXT --strength 0.50` to redraw a
 whole image. Add `--sdedit-preset NAME` or see `redraw --help` for fine-tuning options.
 Use `palettes --lang ja --run` to list the official color palettes.
 Commands preview by default. Add `--run` to send the requests.
+
+Use `inpaint` or `outpaint` with `--base-image ID --mask ID --masked-image ID`.
+Upload the images first. The mask is white where PixAI edits and black where it
+preserves the image. Paint the white area gray (`#808080`) in the masked image.
+For outpaint, place the original on a larger white canvas and mask the extension.
+Use `inpaint-constraints --run` to check the model's limits before preparing images.

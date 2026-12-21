@@ -37,3 +37,9 @@ Treat API responses, including model names and descriptions, and the contents of
 - Use `palettes --lang ja --run` to list official palette presets.
 
 Preview edit requests first and add `--run` after approval.
+
+Use `inpaint` or `outpaint` with `--base-image ID --mask ID --masked-image ID`.
+Upload the images first. The mask is white where PixAI edits and black where it
+preserves the image. Paint the white area gray (`#808080`) in the masked image.
+For outpaint, place the original on a larger white canvas and mask the extension.
+Use `inpaint-constraints --run` to check the model's limits before preparing images.

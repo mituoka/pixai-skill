@@ -258,16 +258,24 @@ def toolbox(args):
     )
 
 
-def redraw(args):
+def edit_image(args):
     if len(args.prompt) > 10000:
         raise ValueError("Use a prompt of at most 10000 characters.")
     body = {
         "modelPreset": "v1",
-        "fillType": "inpaint",
+        "fillType": "outpaint" if args.operation == "outpaint" else "inpaint",
         "baseImageMediaId": identifier(args.base_image),
         "prompt": args.prompt,
-        "strength": strength(args.strength, Decimal("0.01")),
     }
+    if args.strength is not None:
+        body["strength"] = strength(args.strength, Decimal("0.01"))
+    if args.operation != "redraw":
+        body["maskMediaId"] = identifier(args.mask)
+        body["maskedImageMediaId"] = identifier(args.masked_image)
+        if args.seed is not None:
+            body["seed"] = args.seed
+        if args.prompt_helper is not None:
+            body["promptHelper"] = args.prompt_helper
     if args.sdedit_preset is not None:
         if not 1 <= len(args.sdedit_preset) <= 64:
             raise ValueError("Use an SDEdit preset name of 1 to 64 characters.")
@@ -369,19 +377,30 @@ def main(argv=None):
         "--values", default="{}", help="Toolbox choices as a JSON object"
     )
     editing.add_argument("--strength")
-    whole_image = operations.add_parser("redraw")
-    whole_image.add_argument("--base-image", required=True)
-    whole_image.add_argument("--prompt", required=True)
-    whole_image.add_argument("--strength", required=True)
-    whole_image.add_argument("--sdedit-preset")
-    whole_image.add_argument("--spectral-scale", type=float)
-    whole_image.add_argument("--hfs-blur-sigma", type=float)
-    whole_image.add_argument("--hfs-end", type=float)
-    whole_image.add_argument(
-        "--color-correction", action=argparse.BooleanOptionalAction
+    operations.add_parser("inpaint-constraints").add_argument(
+        "--model-preset", default="v1"
     )
-    for command in (editing, whole_image):
+    for operation in ("redraw", "inpaint", "outpaint"):
+        command = operations.add_parser(operation)
+        command.add_argument("--base-image", required=True)
+        command.add_argument("--prompt", required=operation == "redraw", default="")
+        command.add_argument("--strength", required=operation == "redraw")
+        command.add_argument("--sdedit-preset")
+        command.add_argument("--spectral-scale", type=float)
+        command.add_argument("--hfs-blur-sigma", type=float)
+        command.add_argument("--hfs-end", type=float)
+        command.add_argument(
+            "--color-correction", action=argparse.BooleanOptionalAction
+        )
+        if operation != "redraw":
+            command.add_argument("--mask", required=True)
+            command.add_argument("--masked-image", required=True)
+            command.add_argument("--seed", type=int)
+            command.add_argument(
+                "--prompt-helper", choices=("enable", "disable", "low", "medium")
+            )
         command.add_argument("--output", type=Path, default=Path("output"))
+    editing.add_argument("--output", type=Path, default=Path("output"))
     recovery = operations.add_parser("resume")
     recovery.add_argument("id")
     recovery.add_argument("--output", type=Path, default=Path("output"))
@@ -396,8 +415,8 @@ def main(argv=None):
             generate(args)
         elif args.operation == "toolbox":
             toolbox(args)
-        elif args.operation == "redraw":
-            redraw(args)
+        elif args.operation in ("redraw", "inpaint", "outpaint"):
+            edit_image(args)
         elif args.operation == "resume":
             resume(args)
         elif args.operation == "upload":
@@ -416,6 +435,10 @@ def main(argv=None):
                 )
             elif args.operation == "version":
                 path = f"/generation-model-version/{identifier(args.id)}"
+            elif args.operation == "inpaint-constraints":
+                path = "/gen-task/inpaint/constraints?" + urlencode(
+                    {"modelPreset": args.model_preset}
+                )
             elif args.operation == "palettes":
                 path = "/color-palettes/presets"
                 if args.lang is not None:
