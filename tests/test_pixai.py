@@ -157,6 +157,66 @@ class PixAITest(unittest.TestCase):
                 },
             )
 
+    def test_masked_editing_requests(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for operation in ("inpaint", "outpaint"):
+                with self.subTest(operation=operation):
+                    self.http.reset_mock()
+                    self.http.side_effect = [
+                        response({"id": "987"}),
+                        response(
+                            {
+                                "status": "completed",
+                                "outputs": {
+                                    "mediaUrls": ["https://storage.example/image.png"],
+                                },
+                            }
+                        ),
+                        response(b"image", "image/png"),
+                    ]
+                    args = [
+                        operation,
+                        "--base-image",
+                        "123",
+                        "--mask",
+                        "456",
+                        "--masked-image",
+                        "789",
+                        "--output",
+                        str(Path(folder) / operation),
+                    ]
+                    self.assertEqual(pixai.main(args), 0)
+                    self.http.assert_not_called()
+                    self.assertEqual(pixai.main(args + ["--run"]), 0)
+                    call = self.http.call_args_list[0]
+                    self.assertEqual(
+                        call.args, ("POST", pixai.BASE + "/gen-task/inpaint")
+                    )
+                    self.assertEqual(
+                        json.loads(call.kwargs["data"]),
+                        {
+                            "modelPreset": "v1",
+                            "fillType": operation,
+                            "baseImageMediaId": "123",
+                            "maskMediaId": "456",
+                            "maskedImageMediaId": "789",
+                            "prompt": "",
+                        },
+                    )
+
+    def test_inpaint_constraints_request(self):
+        self.http.return_value = response({"minWidth": 512})
+        self.assertEqual(pixai.main(["inpaint-constraints"]), 0)
+        self.http.assert_not_called()
+        self.assertEqual(pixai.main(["inpaint-constraints", "--run"]), 0)
+        self.assertEqual(
+            self.http.call_args.args,
+            (
+                "GET",
+                pixai.BASE + "/gen-task/inpaint/constraints?modelPreset=v1",
+            ),
+        )
+
     def test_palette_and_capabilities_lookups(self):
         for args, path in (
             (["palettes", "--lang", "ja"], "/color-palettes/presets?lang=ja"),
